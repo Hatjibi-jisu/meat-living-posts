@@ -1,12 +1,12 @@
 # Publishes the scheduled post for today to Instagram.
 #   check    verify the token, the account and every scheduled file; posts nothing
 #   post     publish the post dated today (Korea time) unless it is already on the account
-#   refresh  extend the 60-day token and save it as the repository secret IG_TOKEN
+# Uses the Instagram API with Unified Login: the token comes from the App Dashboard.
 param(
-  [ValidateSet('check', 'post', 'refresh')][string]$Mode = 'check',
+  [ValidateSet('check', 'post')][string]$Mode = 'check',
   [Parameter(Mandatory = $true)][string]$MediaBase,
   [string]$Account = 'meat_living',
-  [string]$Api = 'https://graph.instagram.com',
+  [string]$Api = 'https://graph.facebook.com',
   [string]$Version = 'v27.0',
   [string]$Today = [DateTime]::UtcNow.AddHours(9).ToString('yyyy-MM-dd'),
   [int]$PollSeconds = 30
@@ -62,21 +62,10 @@ function New-Container([hashtable]$Params) {
   throw 'Instagram was still processing the media at the time limit'
 }
 
-if ($Mode -eq 'refresh') {
-  $r = Invoke-Ig GET 'refresh_access_token' @{ grant_type = 'ig_refresh_token' }
-  if (-not $r.access_token) { throw 'No token in the refresh response' }
-  if ($env:GITHUB_ACTIONS) { "::add-mask::$($r.access_token)" }
-  if (-not $env:GH_TOKEN) { throw 'SECRETS_PAT is not set, so the new token cannot be saved' }
-  gh secret set IG_TOKEN --repo $env:GITHUB_REPOSITORY --body $r.access_token
-  if ($LASTEXITCODE -ne 0) { throw 'Saving the new token failed' }
-  "Token extended for $([int]($r.expires_in / 86400)) days"
-  return
-}
-
-$me = Invoke-Ig GET "$Version/me" @{ fields = 'user_id,username' }
-if ($me.data) { $me = @($me.data)[0] }
-if ($me.username -ne $Account) { throw "The token belongs to '$($me.username)', expected '$Account'" }
-$igId = $me.user_id
+$usable = @((Invoke-Ig GET "$Version/me/assigned_instagram_accounts" @{ fields = 'id,username' }).data)
+$me = $usable | Where-Object { $_.username -eq $Account } | Select-Object -First 1
+if (-not $me) { throw "The token cannot use '$Account'. Accounts it can use: [$($usable.username -join ', ')]" }
+$igId = $me.id
 $schedule = @(Import-Csv -LiteralPath (Join-Path $PSScriptRoot 'schedule.csv'))
 if (@($schedule.date | Select-Object -Unique).Count -ne $schedule.Count) { throw 'schedule.csv has two posts on one date' }
 "Account @$($me.username), today $Today, last scheduled date $(@($schedule.date | Sort-Object)[-1])"
