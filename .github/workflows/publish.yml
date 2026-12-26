@@ -1,0 +1,38 @@
+name: publish
+run-name: ${{ inputs.mode || github.event.schedule }}
+
+on:
+  schedule:
+    - cron: '37 9 * * *'       # 18:37 in Korea
+    - cron: '37 10 * * *'      # 19:37 in Korea: backup, does nothing if already posted
+    - cron: '17 3 1,15 * *'    # 1st and 15th: extend the Instagram token
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'check posts nothing; post publishes the post dated today'
+        type: choice
+        options: [check, post, refresh]
+        default: check
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  run:
+    # Scheduled runs do nothing until the repository variable AUTO_POST is "on"
+    if: github.event_name != 'schedule' || vars.AUTO_POST == 'on'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - shell: pwsh
+        env:
+          IG_TOKEN: ${{ secrets.IG_TOKEN }}
+          GH_TOKEN: ${{ secrets.SECRETS_PAT }}
+          MODE: ${{ inputs.mode || (github.event.schedule == '17 3 1,15 * *' && 'refresh') || 'post' }}
+          MEDIA_BASE: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
+        run: ./publish.ps1 -Mode $env:MODE -MediaBase $env:MEDIA_BASE
