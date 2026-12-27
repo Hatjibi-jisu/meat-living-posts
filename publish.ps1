@@ -1,6 +1,7 @@
 # Publishes the scheduled post for today to Instagram.
 #   check    verify the token, the account and every scheduled file; posts nothing
 #   post     publish the post dated today (Korea time) unless it is already on the account
+# "Today" turns over at noon Korea time, so an evening run that GitHub delays past midnight keeps its date
 # Uses the Instagram API with Unified Login: the token comes from the App Dashboard.
 param(
   [ValidateSet('check', 'post')][string]$Mode = 'check',
@@ -8,7 +9,7 @@ param(
   [string]$Account = 'meat_living',
   [string]$Api = 'https://graph.facebook.com',
   [string]$Version = 'v27.0',
-  [string]$Today = [DateTime]::UtcNow.AddHours(9).ToString('yyyy-MM-dd'),
+  [string]$Today = [DateTime]::UtcNow.AddHours(-3).ToString('yyyy-MM-dd'),
   [int]$PollSeconds = 30
 )
 $ErrorActionPreference = 'Stop'
