@@ -1,10 +1,10 @@
 name: publish
-run-name: ${{ inputs.mode || github.event.schedule }}
+run-name: ${{ inputs.mode || 'scheduled' }}
 
 on:
   schedule:
-    - cron: '37 9 * * *'       # 18:37 in Korea
-    - cron: '37 10 * * *'      # 19:37 in Korea: backup, does nothing if already posted
+    # GitHub starts scheduled runs many hours late, so try every hour; the wait job does the timing
+    - cron: '7 * * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -15,22 +15,85 @@ on:
 
 permissions:
   contents: read
-
-concurrency:
-  group: publish
-  cancel-in-progress: false
+  actions: read    # to see whether an earlier scheduled run is already waiting
 
 jobs:
-  run:
+  # Scheduled runs: hold until 18:37 in Korea (09:37 UTC). Manual runs go straight through.
+  wait:
     # Scheduled runs do nothing until the repository variable AUTO_POST is "on"
     if: github.event_name != 'schedule' || vars.AUTO_POST == 'on'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 350
+    outputs:
+      go: ${{ steps.hold.outputs.go }}
+      day: ${{ steps.day.outputs.day }}
     steps:
+      # Same rule as publish.ps1: "today" turns over at noon Korea time
+      - id: day
+        run: echo "day=$(date -u -d '-3 hours' +%F)" >> "$GITHUB_OUTPUT"
+      - id: done
+        if: github.event_name == 'schedule'
+        uses: actions/cache/restore@v6
+        with:
+          path: posted.txt
+          key: posted-${{ steps.day.outputs.day }}
+          lookup-only: true
+      - id: hold
+        if: steps.done.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          DAY: ${{ steps.day.outputs.day }}
+        run: |
+          go() { echo "go=true" >> "$GITHUB_OUTPUT"; exit 0; }
+          [ "$EVENT" = schedule ] || go
+          left=$(( $(date -u -d "$DAY 09:37" +%s) - $(date -u +%s) ))
+          [ "$left" -gt 0 ] || go
+          # A job may run 6 hours at most
+          if [ "$left" -gt 19800 ]; then echo "Too early; a later run will wait"; exit 0; fi
+          older=$(gh run list -R "$GITHUB_REPOSITORY" --workflow publish.yml --event schedule --status in_progress \
+            --json databaseId -q "[.[] | select(.databaseId < $GITHUB_RUN_ID)] | length")
+          [ "$older" = 0 ] || { echo "An earlier run is already waiting"; exit 0; }
+          echo "Waiting $((left / 60)) minutes"
+          sleep "$left"
+          go
+
+  run:
+    needs: wait
+    if: needs.wait.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: publish
+      cancel-in-progress: false
+    steps:
+      # The latest files, not those from when this run started waiting
       - uses: actions/checkout@v7
-      - shell: pwsh
+        with:
+          ref: ${{ github.ref_name }}
+      # Once a day is posted, scheduled runs leave it alone, even if the post is deleted later
+      - id: done
+        if: github.event_name == 'schedule'
+        uses: actions/cache/restore@v6
+        with:
+          path: posted.txt
+          key: posted-${{ needs.wait.outputs.day }}
+          lookup-only: true
+      - id: publish
+        if: steps.done.outputs.cache-hit != 'true'
+        shell: pwsh
         env:
           IG_TOKEN: ${{ secrets.IG_TOKEN }}
           MODE: ${{ inputs.mode || 'post' }}
           MEDIA_BASE: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
-        run: ./publish.ps1 -Mode $env:MODE -MediaBase $env:MEDIA_BASE
+        run: |
+          ./publish.ps1 -Mode $env:MODE -MediaBase $env:MEDIA_BASE | Tee-Object -Variable out
+          if (@($out) -match '^Posted | is already posted: ') {
+            Set-Content posted.txt ($out -join "`n")
+            'posted=true' >> $env:GITHUB_OUTPUT
+          }
+      - if: steps.publish.outputs.posted == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: posted.txt
+          key: posted-${{ needs.wait.outputs.day }}
